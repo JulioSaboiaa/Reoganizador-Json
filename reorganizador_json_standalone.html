@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Reorganizador JSON — Mumbuca (standalone)</title>
+<style>
+  :root{--red:#c8102e;--bg:#fff;--muted:#666}
+  body{font-family:Inter,system-ui,Arial; background:var(--bg); color:#111; margin:0; padding:24px}
+  .card{max-width:900px;margin:0 auto;border-radius:12px;padding:18px;border:1px solid #eee}
+  h1{margin:0 0 8px}
+  textarea{width:100%;height:220px;border-radius:8px;border:1px solid #ddd;padding:10px;font-family:monospace;font-size:13px}
+  .row{display:flex;gap:10px;margin-top:12px}
+  button{background:var(--red);color:#fff;border:0;padding:10px 12px;border-radius:8px;cursor:pointer}
+  button.ghost{background:transparent;color:var(--red);border:1px solid var(--red)}
+  pre{background:#f7f7f7;padding:12px;border-radius:8px;white-space:pre-wrap}
+  /* modal */
+  .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:center;justify-content:center}
+  .modal{background:#fff;border-radius:12px;padding:16px;max-width:820px;width:94%;box-shadow:0 12px 40px rgba(0,0,0,.3)}
+  .modal h3{margin:0 0 8px}
+  .modal textarea{height:260px}
+  .modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+  .note{color:var(--muted);font-size:13px;margin-top:8px}
+  a.link{color:var(--red)}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Reorganizador JSON — somente conversão</h1>
+    <p class="note">Cole o JSON que você recebe (sem modificar) e clique em <strong>Reorganizar</strong>. O app irá gerar o JSON no formato que seu gerador usa. BankID será fixo em <strong>2</strong>.</p>
+
+    <label for="input">JSON de entrada</label>
+    <textarea id="input" placeholder='Cole aqui o JSON recebido...'></textarea>
+
+    <div class="row">
+      <button id="btnRe">Reorganizar</button>
+      <button id="btnClear" class="ghost">Limpar</button>
+      <button id="btnSample" class="ghost">Colar exemplo</button>
+      <div style="flex:1"></div>
+      <a class="link" href="sandbox:/mnt/data/GeradorJson2.html" download>Baixar app original</a>
+    </div>
+
+    <p class="note">Ao clicar em <strong>Reorganizar</strong> será exibido um diálogo com o JSON final. O foco será colocado na caixa — aperte <kbd>Ctrl</kbd>+<kbd>A</kbd> para selecionar só o JSON e copiá-lo.</p>
+  </div>
+
+  <!-- Modal output -->
+  <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <h3>JSON reorganizado</h3>
+      <textarea id="out" readonly aria-label="JSON reorganizado"></textarea>
+      <div class="actions">
+        <button id="copy">Copiar</button>
+        <button id="download" class="ghost">Download .json</button>
+        <button id="close" class="ghost">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  // helpers
+  const input = document.getElementById('input');
+  const btnRe = document.getElementById('btnRe');
+  const btnClear = document.getElementById('btnClear');
+  const btnSample = document.getElementById('btnSample');
+  const modal = document.getElementById('modal');
+  const out = document.getElementById('out');
+  const btnCopy = document.getElementById('copy');
+  const btnDownload = document.getElementById('download');
+  const btnClose = document.getElementById('close');
+
+  // sample (from user's example)
+  const sample = `{"owner":[{"email":"neiavieites33@gmail.com","address":{"city":"MARICA","state":"RJ","number":"10","street":"R CAIO DE FIGUEIREDO","postalCode":"24919580","neighborhood":"INOA (INOA)","addressComplement":"CASA 1"},"fullName":" CLAUDINEIA RODRIGUES","birthDate":"02-05-1975","ownerType":"SOCIO","motherName":"NAO DECLARADO","socialName":"","phoneNumber":"+5521997888757","documentNumber":"05280936731","isPoliticallyExposedPerson":false}],"bankId":2,"userId":"0d74b6f7-bc28-487d-99d6-de67dc341188","companyType":"MEI","tradingName":" CLAUDINEIA RODRIGUES","branchNumber":"0001","businessName":"25059129 CLAUDINEIA RODRIGUES","businessEmail":"neiavieites33@gmail.com","contactNumber":"+5521997888757","createProposal":true,"documentNumber":"25059129000104","onboardingType":"BAAS","businessAddress":{"city":"MARICA","state":"RJ","number":"10","street":"R CAIO DE FIGUEIREDO","postalCode":"24919580","neighborhood":"INOA (INOA)","addressComplement":"CASA 1"}}`;
+
+  function safeTrim(s){ if(typeof s!== 'string') return s; return s.trim(); }
+  function onlyDigits(s){ return (s||'').toString().replace(/\D/g,''); }
+
+  function normalizeOwner(o){
+    return {
+      ownerType: safeTrim(o.ownerType || o.ownerType || 'SOCIO').toUpperCase(),
+      documentNumber: onlyDigits(o.documentNumber || o.cpf || ''),
+      fullName: safeTrim(o.fullName || o.name || ''),
+      phoneNumber: (o.phoneNumber || o.contactNumber || '').trim(),
+      email: (o.email || '').trim(),
+      motherName: safeTrim(o.motherName || ''),
+      socialName: safeTrim(o.socialName || ''),
+      birthDate: safeTrim(o.birthDate || ''),
+      address: {
+        postalCode: onlyDigits(o.address?.postalCode || o.address?.cep || ''),
+        street: safeTrim(o.address?.street || ''),
+        number: safeTrim(o.address?.number || ''),
+        addressComplement: safeTrim(o.address?.addressComplement || ''),
+        neighborhood: safeTrim(o.address?.neighborhood || ''),
+        city: safeTrim(o.address?.city || ''),
+        state: safeTrim(o.address?.state || '')
+      },
+      isPoliticallyExposedPerson: !!o.isPoliticallyExposedPerson
+    };
+  }
+
+  function reorganize(raw){
+    // raw is parsed object
+    const out = {};
+    out.bankId = 1; // force
+    out.branchNumber = raw.branchNumber || raw.branch || '0001';
+    out.userId = raw.userId || raw.user || '';
+    // contactNumber prefer contactNumber, fallback to owner phone
+    out.contactNumber = raw.contactNumber || raw.phoneNumber || '';
+
+    out.documentNumber = onlyDigits(raw.documentNumber || raw.cnpj || '');
+    out.businessEmail = (raw.businessEmail || raw.business_email || raw.email || '').trim();
+    out.businessName = (raw.businessName || raw.business_name || raw.companyName || '').trim();
+    out.tradingName = (raw.tradingName || raw.trading_name || raw.fantasia || '').trim();
+    out.companyType = raw.companyType || raw.company_type || raw.type || '';
+
+    // owners - accept raw.owner array or raw.owners
+    const ownersRaw = raw.owner || raw.owners || [];
+    out.owner = Array.isArray(ownersRaw) ? ownersRaw.map(normalizeOwner) : [];
+
+    // business address
+    const ba = raw.businessAddress || raw.business_address || raw.address || {};
+    out.businessAddress = {
+      postalCode: onlyDigits(ba.postalCode || ba.cep || ''),
+      street: safeTrim(ba.street || ''),
+      number: safeTrim(ba.number || ''),
+      addressComplement: safeTrim(ba.addressComplement || ba.complement || ''),
+      neighborhood: safeTrim(ba.neighborhood || ''),
+      city: safeTrim(ba.city || ''),
+      state: safeTrim(ba.state || '')
+    };
+
+    out.onboardingType = raw.onboardingType || raw.onboarding_type || 'BAAS';
+
+    return out;
+  }
+
+  // UI
+  btnSample.addEventListener('click', ()=> input.value = sample);
+  btnClear.addEventListener('click', ()=> input.value = '');
+
+  btnRe.addEventListener('click', ()=>{
+    let parsed;
+    try{ parsed = JSON.parse(input.value); }
+    catch(e){ alert('JSON inválido. Verifique e tente novamente.'); return; }
+    const result = reorganize(parsed);
+    const text = JSON.stringify(result,null,2);
+    out.value = text;
+    // prepare download
+    const blob = new Blob([text],{type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    btnDownload.onclick = ()=>{
+      const a=document.createElement('a'); a.href=url; a.download = 'reorganized.json'; document.body.appendChild(a); a.click(); a.remove();
+    };
+    // open modal and focus textarea so Ctrl+A selects only it
+    modal.style.display = 'flex';
+    setTimeout(()=>{ out.focus(); out.select(); },50);
+
+  });
+
+  btnClose.addEventListener('click', ()=>{ modal.style.display='none'; input.focus(); });
+
+  btnCopy.addEventListener('click', async ()=>{
+    try{ await navigator.clipboard.writeText(out.value); alert('JSON copiado para a área de transferência.'); }
+    catch(e){ alert('Falha ao copiar: '+e.message); }
+  });
+
+  // Ensure Ctrl+A selects only the JSON when modal is open
+  document.addEventListener('keydown', (e)=>{
+    if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='a' && modal.style.display==='flex'){
+      e.preventDefault(); out.focus(); out.select();
+    }
+  });
+
+  // close modal on Esc
+  document.addEventListener('keydown',(e)=>{ if(e.key==='Escape' && modal.style.display==='flex'){ modal.style.display='none'; input.focus(); } });
+</script>
+</body>
+</html>
